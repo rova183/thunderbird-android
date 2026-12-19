@@ -6,13 +6,83 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verifier le logo
+        run: |
+          if ! ls ./*.png >/dev/null 2>&1; then
+            echo "ERREUR: aucune image .png a la racine du depot (ajoutez votre logo)"
+            exit 1
+          fi
+
+      - name: Renommer l appli en E-email
+        run: |
+          grep -rlE --include='*.xml' --exclude-dir=.git --exclude-dir=.idea --exclude-dir=build 'name="app_name"' . | while read -r f; do
+            sed -i -E 's#(<string name="app_name"[^>]*>)[^<]*(</string>)#\1E-email\2#' "$f"
+            echo "nom change: $f"
+          done
+          sed -i -E 's/applicationId\s*=\s*"com\.fsck\.k9"/applicationId = "com.eemail.app"/' app-k9mail/build.gradle.kts
+          grep -n 'applicationId' app-k9mail/build.gradle.kts || true
+
+      - name: Remplacer les icones par le logo
+        run: |
+          if ! command -v convert >/dev/null 2>&1 && ! command -v magick >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
+          IM=$(command -v magick || command -v convert)
+          LOGO="$PWD/$(ls ./*.png | head -n1 | sed 's#^\./##')"
+          FG=/tmp/eemail_fg.png
+          $IM "$LOGO" -resize 288x288 -background black -gravity center -extent 432x432 "$FG"
+
+          # Anciennes icones en images (toutes densites)
+          find . \( -path ./.git -o -path ./app-thunderbird -o -name build \) -prune -o \
+            -type f -path '*/res/mipmap-*' \( -name 'ic_launcher*.png' -o -name 'ic_launcher*.webp' \) -print | while read -r f; do
+            case "$f" in
+              *-xxxhdpi*) s=192 ;;
+              *-xxhdpi*)  s=144 ;;
+              *-xhdpi*)   s=96 ;;
+              *-hdpi*)    s=72 ;;
+              *-mdpi*)    s=48 ;;
+              *)          s=192 ;;
+            esac
+            out="${f%.*}.png"
+            rm -f "$f"
+            $IM "$LOGO" -resize ${s}x${s} "$out"
+            echo "icone image: $out ($s px)"
+          done
+
+          # Icones adaptatives (Android 8 et plus)
+          find . \( -path ./.git -o -path ./app-thunderbird -o -name build \) -prune -o \
+            -type f -path '*/res/mipmap-anydpi*' -name 'ic_launcher*.xml' -print | while read -r f; do
+            resroot="${f%%/mipmap-anydpi*}"
+            mkdir -p "$resroot/drawable-nodpi"
+            cp "$FG" "$resroot/drawable-nodpi/eemail_fg.png"
+            cat > "$f" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@android:color/black" />
+              <foreground android:drawable="@drawable/eemail_fg" />
+          </adaptive-icon>
+          EOF
+            echo "icone adaptative: $f"
+          done
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
+
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Garder la meme cle de signature entre les fabrications
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: eemail-debug-keystore-v1
+
       - run: ./gradlew :app-k9mail:assembleDebug --no-daemon
+
       - uses: actions/upload-artifact@v4
         with:
-          name: apk
+          name: E-email-apk
           path: app-k9mail/build/outputs/apk/**/*.apk
